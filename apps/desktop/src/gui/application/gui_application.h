@@ -179,6 +179,7 @@ private:
   void ToggleGalleryFullscreen();
   void RestoreWindowGeometry(bool before_show = false,
                              bool gallery_window = false);
+  void SyncPresenceIds();
   void SyncGallery();
   bool SyncGalleryInputFocus();
   void GalleryAction(const std::string& action, const std::string& value,

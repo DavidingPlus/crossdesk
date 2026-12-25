@@ -1,5 +1,5 @@
 #include "crossdesk_ui.h"
-#include "features/devices/mock_directory.h"
+#include "features/devices/directory_view.h"
 #include "application/window_presentation.h"
 #include "fa_solid_900.h"
 #include "features/gallery/gallery_window_state.h"
@@ -704,7 +704,7 @@ bool VerifyMainWindowGeometry() {
 
 // Exercise hit targets after the workbench layout change, rather than calling
 // callbacks directly: overlapping surfaces must not swallow these actions.
-bool VerifyMockDirectory() {
+bool VerifyDirectory() {
   auto window = crossdesk::ui::MainWindow::create();
   crossdesk::ui_localization::ApplyMainWindowStrings(window, 0);
   if (!RegisterFontAwesome(window->window())) return false;
@@ -723,7 +723,20 @@ bool VerifyMockDirectory() {
     return WriteWindowSnapshot(window->window(), path);
   };
   if (window->get_directory_enabled() || !capture("disabled.ppm")) return false;
-  crossdesk::BindMockDirectory(window.operator->());
+  using namespace crossdesk::directory;
+  Snapshot a_data{1, 1, "A", {{"012345678", "A Work", "Office", "windows", 1},
+                             {"234567890", "Home", "Home", "linux", 0},
+                             {"345678901", "Design", "Office", "macos", -1}}};
+  Snapshot b_data{2, 1, "B", {{"012345678", "B Work", "Office", "windows", 1}}};
+  Current data = std::make_shared<Snapshot>(a_data);
+  auto bind = [&] { View::Bind(window.operator->(), [&] { return data; }); };
+  auto update = [&](const Snapshot& snapshot) {
+    data = std::make_shared<Snapshot>(snapshot);
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    slint::platform::update_timers_and_animations();
+  };
+  auto switch_account = [&] { update(data->account == "A" ? b_data : a_data); };
+  bind();
   int calls = 0, views = 0;
   bool wrong_id = false;
   window->on_connect_requested([&](slint::SharedString id) {
@@ -743,32 +756,46 @@ bool VerifyMockDirectory() {
       !capture("account-a.ppm")) return false;
   const auto a = rows()->row_data(0).value();
   if (!a.online || !rows()->row_data(2)->unknown) return false;
+  window->set_local_id("012 345 678");
+  click(100, 344);
+  window->set_local_id("");
+  click(153, 405);
+  window->set_local_id("123 456 789");
+  if (calls || views) return false;
+  std::cout << "PASS local target and missing identity rejected" << std::endl;
   click(100, 344);
   click(190, 405);
   click(153, 405);
   if (wrong_id || calls != 2 || views != 1) return false;
   std::cout << "PASS empty history, card, primary and view-only" << std::endl;
-  click(424, 270);
+  auto changed = a_data;
+  changed.devices[0].presence = 0;
+  ++changed.revision;
+  update(changed);
   if (rows()->row_data(0)->online) return false;
-  click(424, 270);
+  changed.devices.push_back({"456789012", "Added", "Home", "windows", 1});
+  ++changed.revision;
+  update(changed);
   if (rows()->row_count() != 4) return false;
-  click(303, 270);
+  click(535, 270);
   if (rows()->row_count() != 2) return false;
-  click(303, 270);
+  click(535, 270);
   if (rows()->row_count() != 2 || !capture("home.ppm")) return false;
   const auto removed = rows()->row_data(1).value();
-  click(424, 270);
+  changed.devices.pop_back();
+  ++changed.revision;
+  update(changed);
   if (rows()->row_count() != 1 || rows()->row_data(0)->remote_id == removed.remote_id) return false;
   window->invoke_directory_connect(removed.directory_key, removed.remote_id, false);
   std::cout << "PASS update, add, office/home filter and delete" << std::endl;
-  click(208, 270);
-  click(208, 270);
+  switch_account();
+  switch_account();
   if (rows()->row_count() != 3) return false;
   for (const auto point : {slint::Point<float>{100, 344}, {190, 405}, {153, 405}}) {
     const auto pos = slint::LogicalPosition(point);
     const auto old = rows()->row_data(0).value();
     window->window().dispatch_pointer_press_event(pos, slint::PointerEventButton::Left);
-    window->invoke_directory_action("switch");
+    switch_account();
     window->window().dispatch_pointer_release_event(pos, slint::PointerEventButton::Left);
     window->invoke_directory_connect(old.directory_key, old.remote_id, false);
     if (calls != 2 || views != 1) return false;
@@ -784,14 +811,13 @@ bool VerifyMockDirectory() {
   if (calls != 2 || views != 1) return false;
   click(100, 344);
   if (wrong_id || calls != 3) return false;
-  click(303, 270);
-  click(303, 270);
+  update({2, 2, "B", {}});
   if (rows()->row_count() || !capture("empty.ppm")) return false;
   click(62, 270);
   window->invoke_directory_connect(b.directory_key, b.remote_id, false);
   if (window->get_directory_open() || calls != 3 || views != 1 ||
       (window->get_recent_connections() && window->get_recent_connections()->row_count())) return false;
-  std::cout << "PASS stale keys, same ID, wrong ID, empty group and return" << std::endl;
+  std::cout << "PASS stale keys, same ID, wrong ID, empty snapshot and return" << std::endl;
   auto history = a;
   history.directory_key = 0;
   history.connected = true;
@@ -802,11 +828,11 @@ bool VerifyMockDirectory() {
   window->on_recent_connect([&](slint::SharedString) { ++recent; });
   window->on_recent_disconnect([&](slint::SharedString) { ++disconnects; });
   auto source = [&] {
-    window->set_directory_open(!window->get_directory_open());
-    window->invoke_directory_action("source");
+    window->invoke_directory_toggle();
     slint::platform::update_timers_and_animations();
   };
-  crossdesk::BindMockDirectory(window.operator->());
+  data = std::make_shared<Snapshot>(a_data);
+  bind();
   click(190, 405);
   if (!window->get_disconnect_open()) return false;
   source();
@@ -830,7 +856,8 @@ bool VerifyMockDirectory() {
       const auto old = rows()->row_data(0);
       window->window().dispatch_pointer_press_event(pos, slint::PointerEventButton::Left);
       if (std::string_view(change) == "source") source();
-      else window->invoke_directory_action(change);
+      else if (std::string_view(change) == "group") window->invoke_directory_next_group();
+      else update(*data);
       window->window().dispatch_pointer_release_event(pos, slint::PointerEventButton::Left);
       if (old) window->invoke_directory_connect(old->directory_key, old->remote_id, true);
       if (calls != 4 || views != 1 || recent || disconnects || window->get_disconnect_open()) {
@@ -838,7 +865,7 @@ bool VerifyMockDirectory() {
         return false;
       }
     }
-    window->invoke_directory_action("switch");
+    switch_account();
   }
   std::cout << "PASS both source directions, group and refresh during press" << std::endl;
   source();
@@ -879,6 +906,13 @@ bool VerifyMockDirectory() {
   press_key(" ");
   if (disconnects != 1 || window->get_disconnect_open()) return false;
   std::cout << "PASS explicit history confirmation still disconnects" << std::endl;
+  source();
+  const auto stale = rows()->row_data(0).value();
+  data.reset();
+  window->invoke_directory_connect(stale.directory_key, stale.remote_id, false);
+  if (window->get_directory_enabled() || window->get_directory_open() ||
+      rows()->row_count() || calls != 5 || views != 1 || disconnects != 1) return false;
+  std::cout << "PASS loss of source at dispatch restores history" << std::endl;
   window->hide();
   return true;
 }
@@ -1041,8 +1075,67 @@ bool VerifyRemoteIdEditing() {
 
 } // namespace
 
+#ifdef CROSSDESK_DIRECTORY_TEST_HASH
+bool VerifyDirectoryV2() {
+  auto w = crossdesk::ui::MainWindow::create();
+  crossdesk::ui_localization::ApplyMainWindowStrings(w, 0);
+  if (!RegisterFontAwesome(w->window())) return false;
+  w->window().set_size(slint::LogicalSize(slint::Size<float>{640,472}));
+  w->show();
+  using namespace crossdesk::directory;
+  Registration reg{"example.org:443/", "123456789", 1, false};
+  BindLocal(w.operator->(), [&] { return reg; }, [](auto&) { return -1; });
+  int connects = 0;
+  w->on_connect_requested([&](auto) { ++connects; });
+  w->on_recent_view_only([&](auto) { ++connects; });
+  auto wait = [&](auto predicate) {
+    for (int i=0; i<80; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(80));
+      slint::platform::update_timers_and_animations();
+      if (predicate()) return true;
+    }
+    std::cerr << "panel=" << w->get_directory_panel() << " notice=" << w->get_directory_notice() << std::endl;
+    return false;
+  };
+  auto has = [&](int action) {
+    auto items = w->get_directory_actions();
+    for (size_t i=0; i<items->row_count(); ++i) if (items->row_data(i)==action) return true;
+    return false;
+  };
+  auto cmd = [&](int n) { w->invoke_directory_command(n,0); };
+  cmd(357);
+  if (!wait([&]{ return has(361); }) || !WriteWindowSnapshot(w->window(),"pair.ppm")) return false;
+  cmd(361); cmd(-1);
+  if (!wait([&]{ return has(359); })) return false;
+  cmd(359); cmd(-1);
+  if (!wait([&]{ return has(375); })) return false;
+  cmd(375); cmd(-1);
+  auto rows = [&]{ return w->get_directory_rows(); };
+  if (rows()->row_count()!=3 || !WriteWindowSnapshot(w->window(),"v2.ppm")) return false;
+  auto row = rows()->row_data(0).value();
+  w->invoke_directory_connect(row.directory_key,row.remote_id,false);
+  w->invoke_directory_connect(row.directory_key,row.remote_id,true);
+  if (connects || w->get_directory_notice()!=370) return false;
+  w->invoke_directory_command(94,row.directory_key);
+  cmd(35);
+  w->set_directory_input("Edited");
+  cmd(-1);
+  if (!wait([&]{ return rows()->row_count()==3 && rows()->row_data(0)->display_name=="[TEST] Edited"; })) return false;
+  cmd(357); cmd(363);
+  ++reg.generation;
+  cmd(-1);
+  if (w->get_directory_panel()==363 || rows()->row_count()!=3) return false;
+  cmd(357); cmd(362); cmd(-1);
+  return !w->get_directory_enabled() && rows()->row_count()==0;
+}
+#endif
+
 int main() {
-  if (!VerifyMockDirectory()) return 14;
+#ifdef CROSSDESK_DIRECTORY_TEST_HASH
+  if (!VerifyDirectoryV2()) return 15;
+  std::cout << "PASS directory v2" << std::endl;
+#endif
+  if (!VerifyDirectory()) return 14;
   if (!VerifyRemoteIdEditing()) {
     std::cerr << "Remote ID editor must preserve Ctrl+A selection after formatting\n";
     return 12;

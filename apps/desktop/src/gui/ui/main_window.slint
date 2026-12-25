@@ -1,3 +1,4 @@
+import { ScrollView as DirectoryScroll } from "std-widgets.slint";
 import { WakeDialog, WakeUi } from "wake_dialog.slint";
 import { UiTheme } from "ui_theme.slint";
 import { LinuxTitlebar, LinuxTitlebarStyle } from "linux_titlebar.slint";
@@ -923,16 +924,29 @@ export component MainWindow inherits Window {
     in property <string> network-time-status;
     in property <bool> signal-tls-error: false;
     in property <[RecentConnection]> recent-connections;
+    in property <bool> directory-managed;
     in property <bool> directory-enabled;
+    in property <int> directory-panel;
+    in property <int> directory-notice;
+    in property <string> directory-detail;
+    in property <bool> directory-edit;
+    in-out property <string> directory-input;
+    in property <[int]> directory-actions;
+    in property <[DeviceGroupOption]> directory-options;
+    callback directory-command(int, int);
+    callback directory-check(string);
+    callback directory-invalidate();
+    out property <bool> directory-free: root.main-unobstructed;
+
     in property <[RecentConnection]> directory-rows;
     in property <string> directory-account;
     in property <string> directory-group;
-    in property <string> directory-step;
     in-out property <bool> directory-open;
     in-out property <int> directory-last-key;
     private property <bool> showing-devices: root.directory-enabled && root.directory-open;
     private property <[RecentConnection]> cards: root.showing-devices ? root.directory-rows : root.recent-connections;
-    callback directory-action(string);
+    callback directory-toggle();
+    callback directory-next-group();
     callback directory-connect(int, string, bool);
     changed showing-devices => { root.reset-card-state(); root.dismiss-history-actions(); }
     changed directory-rows => { if root.showing-devices { root.reset-card-state(); } }
@@ -1287,7 +1301,7 @@ export component MainWindow inherits Window {
     in property <bool> release-welcome-pending: false;
     in-out property <bool> release-welcome-open: false;
     // Automatic prompts must not interrupt another dialog or menu.
-    private property <bool> main-unobstructed: !root.gallery-mode
+    private property <bool> main-unobstructed: !root.gallery-mode && root.directory-panel == 0
         && !root.controller-panel-open && !root.menu-open && !root.settings-open
         && !root.self-host-settings-open && !root.about-open && !root.feedback-open
         && !root.update-dialog-visible && !root.messages-open
@@ -2122,32 +2136,35 @@ export component MainWindow inherits Window {
                 if !self.card-hovered { root.recent-tooltip-visible = false; }
             }
 
-            if root.directory-enabled: WorkbenchButton {
+            if root.directory-managed || root.directory-enabled: WorkbenchButton {
                 x: 20px; y: 0px; width: 96px; height: 32px;
-                text: root.showing-devices ? "返回历史" : "我的设备";
-                clicked => {
-                    root.directory-open = !root.directory-open;
-                    root.directory-action("source");
-                }
+                text: root.showing-devices ? GalleryStrings.texts[358] : GalleryStrings.texts[357];
+                clicked => { if root.directory-enabled { root.directory-toggle(); } else { root.directory-command(357, 0); } }
             }
             if root.showing-devices: HorizontalLayout {
                 x: 128px; y: 0px; width: parent.width - 148px; height: 32px; spacing: 8px;
-                WorkbenchButton { text: root.directory-account; clicked => { root.directory-action("switch"); } }
-                WorkbenchButton { text: root.directory-group; clicked => { root.directory-action("group"); } }
-                WorkbenchButton { text: root.directory-step; clicked => { root.directory-action("step"); } }
+                Text {
+                    text: root.directory-notice > 0 ? GalleryStrings.texts[root.directory-notice] : GalleryStrings.texts[357] + " · " + root.directory-account;
+                    color: WorkbenchStyle.text; vertical-alignment: center; overflow: elide;
+                }
+                if root.directory-managed: WorkbenchButton {
+                    width: 86px; text: GalleryStrings.texts[94];
+                    clicked => { root.directory-command(357, 0); }
+                }
+                WorkbenchButton { width: 155px; text: root.directory-group; clicked => { root.directory-next-group(); } }
             }
             recent-heading := Text {
-                visible: !root.directory-enabled;
-                x: 20px; y: 0px; height: 32px;
+                visible: !root.showing-devices;
+                x: root.directory-managed || root.directory-enabled ? 128px : 20px; y: 0px; height: 32px;
                 width: min(self.preferred-width, recent-group-filter.x - history-switch.width - self.x - 24px);
-                text: UiStrings.recent-connections; font-size: 15px; font-weight: 600;
+                text: root.directory-managed || root.directory-enabled ? GalleryStrings.texts[358] : UiStrings.recent-connections; font-size: 15px; font-weight: 600;
                 color: WorkbenchStyle.text; vertical-alignment: center; overflow: elide;
             }
             history-switch := ModeSwitch {
                 visible: !root.showing-devices;
-                x: root.directory-enabled ? 128px : recent-heading.x + recent-heading.width + 12px;
+                x: recent-heading.x + recent-heading.width + 12px;
                 y: (recent-heading.height - self.height) / 2;
-                width: min(max(174px, self.label-width), recent-group-filter.x - 134px);
+                width: min(max(174px, self.label-width), recent-group-filter.x - (root.directory-managed || root.directory-enabled ? 216px : 134px));
                 checked: root.recent-incoming;
                 left-label: GalleryStrings.texts[245];
                 right-label: GalleryStrings.texts[242];
@@ -2193,14 +2210,14 @@ export component MainWindow inherits Window {
                     }
                     Text {
                         x: 84px; y: 36px; width: parent.width - 104px; height: 24px;
-                        text: root.showing-devices ? "当前分组暂无设备" : root.recent-incoming ? GalleryStrings.texts[246]
+                        text: root.showing-devices ? GalleryStrings.texts[366] : root.recent-incoming ? GalleryStrings.texts[246]
                             : root.recent-group-index != 0 ? GalleryStrings.texts[90]
                             : root.lan-mode ? GalleryStrings.texts[88] : GalleryStrings.texts[89];
                         color: WorkbenchStyle.text; font-size: 14px; font-weight: 600;
                     }
                     Text {
                         x: 84px; y: 68px; width: parent.width - 104px; height: 20px;
-                        text: root.showing-devices ? "切换分组或更新模拟数据" : root.recent-incoming ? GalleryStrings.texts[244]
+                        text: root.showing-devices ? root.directory-account : root.recent-incoming ? GalleryStrings.texts[244]
                             : root.recent-group-index != 0 ? GalleryStrings.texts[93]
                             : root.lan-mode ? GalleryStrings.texts[91] : GalleryStrings.texts[92];
                         color: WorkbenchStyle.muted-text; font-size: 12px;
@@ -2310,7 +2327,7 @@ export component MainWindow inherits Window {
                                     }
                                     presence-label := Text {
                                         x: 17px; width: self.preferred-width; height: parent.height;
-                                        text: connection.unknown ? "未知" : connection.lan ? "LAN" : connection-card.available ? UiStrings.online : UiStrings.offline;
+                                        text: connection.unknown ? GalleryStrings.texts[100] : connection.lan ? "LAN" : connection-card.available ? UiStrings.online : UiStrings.offline;
                                         color: connection-card.available ? WorkbenchStyle.success : WorkbenchStyle.muted-text;
                                         font-size: 10px; font-weight: 500; vertical-alignment: center;
                                     }
@@ -2360,6 +2377,11 @@ export component MainWindow inherits Window {
                             changed over-details => { self.update-details(); }
                             changed mouse-x => { if self.over-details { self.update-details(); } }
                             changed mouse-y => { if self.over-details { self.update-details(); } }
+                            if root.showing-devices && root.directory-managed: WorkbenchButton {
+                                x: parent.width - 40px; y: 8px; width: 32px; height: 24px;
+                                text: "…"; tooltip: GalleryStrings.texts[94] + " · " + connection.remote-id;
+                                clicked => { root.directory-command(94, connection.directory-key); }
+                            }
                             card-menu := GalleryMenuButton {
                                 visible: !root.showing-devices;
                                 x: parent.width - self.width - connection-card.badge-inset; y: connection-card.badge-inset;
@@ -2876,6 +2898,10 @@ export component MainWindow inherits Window {
         application-menu-content := VerticalLayout {
             padding: 6px;
             spacing: 0px;
+            if root.directory-managed: WorkbenchButton {
+                height: 30px; text: GalleryStrings.texts[357];
+                clicked => { root.menu-open = false; root.directory-command(357, 0); }
+            }
             menu-settings := Rectangle {
                 height: 30px;
                 background: settings-touch.pressed ? WorkbenchStyle.pressed-surface
@@ -3141,6 +3167,56 @@ export component MainWindow inherits Window {
             }
         }
         cancel => { root.device-group-action("close", ""); root.device-group-open = false; }
+    }
+
+    if root.directory-panel > 0: FocusScope {
+        width: parent.width; height: parent.height; z: 45;
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if event.text == Key.Escape { root.directory-command(0, 0); return accept; }
+            return reject;
+        }
+        Rectangle { background: UiTheme.scrim(#00000042); TouchArea {} }
+        DialogSurface {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: min(450px, parent.width - 32px); height: min(408px, parent.height - 24px);
+            VerticalLayout {
+                padding: 16px; spacing: 8px;
+                DialogPromptText { prompt: GalleryStrings.texts[root.directory-panel]; }
+                DirectoryScroll {
+                    viewport-width: self.visible-width;
+                    VerticalLayout {
+                        alignment: start; spacing: 5px;
+                        Text { text: root.directory-detail; color: WorkbenchStyle.text; wrap: char-wrap; font-size: 13px; }
+                        if root.directory-notice > 0: Text {
+                            text: GalleryStrings.texts[root.directory-notice]; wrap: word-wrap; color: WorkbenchStyle.muted-text;
+                        }
+                        for item in root.directory-actions: WorkbenchButton {
+                            height: 30px; width: 355px; text: GalleryStrings.texts[item];
+                            clicked => { root.directory-command(item, 0); }
+                        }
+                        for option in root.directory-options: WorkbenchButton {
+                            height: 30px; width: 355px; text: (option.selected ? "✓  " : "○  ") + option.name;
+                            clicked => { root.directory-check(option.name); }
+                        }
+                    }
+                }
+                if root.directory-edit: RoundedLineEdit {
+                    height: 30px; normal-outline-color: UiSurface.edge;
+                    text <=> root.directory-input;
+                    init => { self.focus(); }
+                    accepted => { root.directory-command(-1, 0); }
+                }
+                HorizontalLayout {
+                    alignment: center; spacing: 8px;
+                    if root.directory-panel != 357 && root.directory-panel != 94: WorkbenchButton {
+                        primary: true; width: 100px; height: 32px;
+                        text: UiStrings.ok; clicked => { root.directory-command(-1, 0); }
+                    }
+                    WorkbenchButton { width: 100px; height: 32px; text: UiStrings.cancel; clicked => { root.directory-command(0, 0); } }
+                }
+            }
+        }
     }
 
     // Recent connection alias modal.

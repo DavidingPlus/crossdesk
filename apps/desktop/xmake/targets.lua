@@ -797,6 +797,13 @@ function setup_targets()
             "apps/desktop/src/gui/features/devices/*.cpp", "apps/desktop/src/gui/features/input/*.cpp",
             "apps/desktop/src/gui/features/clipboard/*.cpp", "apps/desktop/src/gui/features/file_transfer/*.cpp",
             "apps/desktop/src/gui/features/settings/*.cpp", "apps/desktop/src/gui/features/gallery/*.cpp")
+        if is_os("windows") and is_config("CROSSDESK_PORTABLE", true) then
+            local hash = os.getenv("CROSSDESK_DIRECTORY_TEST_HASH")
+            if hash and #hash == 64 and hash:match("^[0-9a-f]+$") then
+                add_files("apps/desktop/src/gui/features/devices/directory_local.cpp",
+                    {defines = 'CROSSDESK_DIRECTORY_TEST_HASH="' .. hash .. '"'})
+            end
+        end
         -- Only these translation units consume the application version. Keep
         -- version changes out of the flags for media and the rest of the GUI.
         add_files("apps/desktop/src/gui/application/gui_application.cpp",

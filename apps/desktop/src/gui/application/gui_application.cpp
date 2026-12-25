@@ -1,3 +1,4 @@
+#include "history_server_endpoint.h"
 #include "application/gui_application.h"
 #include "application/login_launch_policy.h"
 
@@ -41,7 +42,8 @@
 #include <vector>
 
 #include "crossdesk_ui.h"
-#include "features/devices/mock_directory.h"
+#include "features/devices/directory_view.h"
+#include "runtime/peer_event_handler.h"
 #include "fa_solid_900.h"
 #include "features/about/about_catalog.h"
 #include "features/feedback/diagnostic_export.h"
@@ -1815,6 +1817,7 @@ struct GuiApplication::SlintUi {
       std::make_shared<slint::VectorModel<ui::GalleryRecentDevice>>();
   std::string gallery_focus, gallery_auth_id, gallery_requested_auth,
       gallery_control_id;
+  std::vector<std::string> directory_presence_ids;
   std::chrono::steady_clock::time_point gallery_synced{};
   std::chrono::steady_clock::time_point gallery_network_synced{};
   std::shared_ptr<slint::VectorModel<ui::GalleryNetworkDevice>> gallery_network_model =
@@ -3289,10 +3292,30 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
     ConnectFromUi(std::string(id), main->get_connect_view_only());
   };
   main->on_connect_requested(connect);
-  if (!gallery_window) {
-    const char* mock = std::getenv("CROSSDESK_MOCK_DIRECTORY");
-    if (mock && std::string_view(mock) == "1") BindMockDirectory(main);
+#ifdef _WIN32
+  if (!gallery_window && !unattended_host_ && !managed_host_frontend_) {
+    directory::BindLocal(main, [this]() -> directory::Registration {
+      if (server_switching_ || !IdConnectionsAllowed() || !HasRegistration() ||
+          !signal_connected_ || !directory::ValidDeviceId(client_id_)) return {};
+      auto [self, host, port] = GetSignalServerSettings(*config_center_);
+      if (!peer_events_ || !peer_events_->CurrentRegistration() ||
+          host.empty() || host.find_first_of("@?#") != std::string::npos ||
+          port < 1 || port > 65535 || host != params_.signal_server_ip ||
+          port != params_.signal_server_port) return {};
+      auto endpoint = HistoryServerEndpoint(host, port);
+      if (endpoint.starts_with("invalid/") || endpoint.starts_with(":")) return {};
+      return {endpoint, client_id_, registration_generation_.load(), self};
+    }, [this](const std::string& id) {
+      auto status = device_presence_cache_.GetOnline(id);
+      return status ? int(*status) : -1;
+    }, cache_path_, [this](std::vector<std::string> ids) {
+      if (ids == ui_->directory_presence_ids) return;
+      ui_->directory_presence_ids = std::move(ids);
+      ui_->gallery_synced = {};
+      SyncPresenceIds();
+    });
   }
+#endif
   main->on_format_remote_id([](slint::SharedString value) {
     return UiText(FormatRemotePeerIdInput(std::string_view(value)));
   });
@@ -10187,6 +10210,7 @@ void GuiApplication::LoadHistoryWorkspace() {
 }
 
 void GuiApplication::ApplySettingsFromConfig(bool reconnect) {
+  if (ui_ && reconnect) ui_->main->invoke_directory_invalidate();
   const bool changed_history = settings_.SelectHistoryServer();
   settings_.ApplyPreviewPreference();
   if (changed_history) {
@@ -12272,6 +12296,19 @@ void GuiApplication::SyncWindowGeometry(bool gallery_window) {
   }
 }
 
+void GuiApplication::SyncPresenceIds() {
+  // Track every group, including devices that have never connected, without
+  // replacing the recent-device subscription or starting an interactive probe.
+  auto presence_ids = ui_->gallery.Ids();
+  std::erase_if(presence_ids, [](const auto& id) { return !gallery::Workspace::ValidId(id); });
+  presence_ids.insert(presence_ids.end(), ui_->directory_presence_ids.begin(),
+                      ui_->directory_presence_ids.end());
+  if (gallery_presence_ids_ != presence_ids) {
+    gallery_presence_ids_ = presence_ids;
+    need_to_send_recent_connections_ = true;
+  }
+}
+
 void GuiApplication::SyncGallery() {
   using OperationState = SlintUi::BatchOperation::State;
   if (!ui_) return;
@@ -12380,14 +12417,7 @@ void GuiApplication::SyncGallery() {
       (visible ? 16ms : 200ms))
     return;
   ui_->gallery_synced = now;
-  // Track every group, including devices that have never connected, without
-  // replacing the recent-device subscription or starting an interactive probe.
-  auto presence_ids = ui_->gallery.Ids();
-  std::erase_if(presence_ids, [](const auto& id) { return !gallery::Workspace::ValidId(id); });
-  if (gallery_presence_ids_ != presence_ids) {
-    gallery_presence_ids_ = presence_ids;
-    need_to_send_recent_connections_ = true;
-  }
+  SyncPresenceIds();
   if (ui_->wall->get_gallery_importing()) {
     // Keep the picker selection and ordering stable when presence changes.
     int available = 0, selected = 0;
