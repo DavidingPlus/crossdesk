@@ -1129,15 +1129,17 @@ void ScreenCapturerWin::RetireDxgi(std::unique_ptr<ScreenCapturer> backend,
   // The callback has been revoked under its own gate. Keep the live FPS
   // storage alive until Stop joins the worker, even across disconnect.
   // Unlike an async future, dropping this completion handle never joins.
-  std::packaged_task<std::unique_ptr<ScreenCapturer>()> task(
-      [old = std::move(backend), rate = capture_frame_rate_, keep_stopped]() mutable {
+  // Pass ownership as an argument so the callable stays copyable on MSVC 2019.
+  using Backend = std::unique_ptr<ScreenCapturer>;
+  std::packaged_task<Backend(Backend)> task(
+      [rate = capture_frame_rate_, keep_stopped](Backend old) {
         ScopedWinRtApartment apartment;
         old->Stop();
         if (!keep_stopped) old.reset();
-        return std::move(old);
+        return old;
       });
   retiring_dxgi_ = task.get_future();
-  std::thread(std::move(task)).detach();
+  std::thread(std::move(task), std::move(backend)).detach();
 }
 
 int ScreenCapturerWin::FinishStop() {
