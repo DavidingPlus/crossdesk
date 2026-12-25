@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "crossdesk_ui.h"
+#include "features/devices/mock_directory.h"
 #include "fa_solid_900.h"
 #include "features/about/about_catalog.h"
 #include "features/feedback/diagnostic_export.h"
@@ -3288,6 +3289,10 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
     ConnectFromUi(std::string(id), main->get_connect_view_only());
   };
   main->on_connect_requested(connect);
+  if (!gallery_window) {
+    const char* mock = std::getenv("CROSSDESK_MOCK_DIRECTORY");
+    if (mock && std::string_view(mock) == "1") BindMockDirectory(main);
+  }
   main->on_format_remote_id([](slint::SharedString value) {
     return UiText(FormatRemotePeerIdInput(std::string_view(value)));
   });

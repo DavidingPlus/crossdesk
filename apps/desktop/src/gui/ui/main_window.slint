@@ -28,6 +28,8 @@ import { FontAwesomeIcons, IconButton, CompactComboBox, ImGuiCheckBox, CompactBu
 import "../assets/fonts/message_spacing.ttf";
 
 export struct RecentConnection {
+    directory-key: int,
+    unknown: bool,
     remote-id: string,
     display-name: string,
     name-suffix: string,
@@ -921,6 +923,19 @@ export component MainWindow inherits Window {
     in property <string> network-time-status;
     in property <bool> signal-tls-error: false;
     in property <[RecentConnection]> recent-connections;
+    in property <bool> directory-enabled;
+    in property <[RecentConnection]> directory-rows;
+    in property <string> directory-account;
+    in property <string> directory-group;
+    in property <string> directory-step;
+    in-out property <bool> directory-open;
+    in-out property <int> directory-last-key;
+    private property <bool> showing-devices: root.directory-enabled && root.directory-open;
+    private property <[RecentConnection]> cards: root.showing-devices ? root.directory-rows : root.recent-connections;
+    callback directory-action(string);
+    callback directory-connect(int, string, bool);
+    changed showing-devices => { root.reset-card-state(); root.dismiss-history-actions(); }
+    changed directory-rows => { if root.showing-devices { root.reset-card-state(); } }
     in-out property <bool> recent-incoming: false;
     callback recent-direction-selected();
     function select-history-direction(incoming: bool) {
@@ -929,7 +944,8 @@ export component MainWindow inherits Window {
             root.recent-direction-selected();
         }
     }
-    changed recent-incoming => {
+    changed recent-incoming => { root.reset-card-state(); }
+    function reset-card-state() {
         recent-group-filter.close-menu();
         root.recent-tooltip-visible = false;
         root.recent-tooltip-index = -1;
@@ -942,18 +958,17 @@ export component MainWindow inherits Window {
     in property <[string]> recent-groups: [GalleryStrings.texts[57], GalleryStrings.texts[31]];
     in-out property <int> recent-group-index: 0;
     callback recent-group-selected(int);
-    public function reset-history-view() {
-        recent-group-filter.close-menu();
-        recent-scroll.content-x = 0px;
-        root.recent-tooltip-visible = false;
-        root.recent-tooltip-id = "";
-        root.recent-tooltip-index = -1;
+    function dismiss-history-actions() {
         root.alias-open = false;
         root.password-device-id = "";
         root.rename-group-open = false;
         root.delete-open = false;
-        root.disconnect-open = false;
+        root.dismiss-disconnect();
         root.device-group-open = false;
+    }
+    public function reset-history-view() {
+        root.reset-card-state();
+        root.dismiss-history-actions();
         root.lan-open = false;
         root.lan-access-password = "";
         root.lan-remember-password = false;
@@ -2095,8 +2110,8 @@ export component MainWindow inherits Window {
             private property <length> cards-top: recent-list.y + recent-scroll.y + recent-scroll.content-y;
             private property <bool> card-hovered: root.window-active && self.has-hover
                 && root.recent-tooltip-index >= 0
-                && root.recent-tooltip-index < root.recent-connections.length
-                && root.recent-connections[root.recent-tooltip-index].remote-id == root.recent-tooltip-id
+                && root.recent-tooltip-index < root.cards.length
+                && root.cards[root.recent-tooltip-index].remote-id == root.recent-tooltip-id
                 && self.mouse-x >= max(recent-list.x + recent-scroll.x,
                     recent-list.x + recent-scroll.x + recent-scroll.content-x + root.recent-tooltip-card-x)
                 && self.mouse-x < min(recent-list.x + recent-scroll.x + recent-scroll.width,
@@ -2107,14 +2122,30 @@ export component MainWindow inherits Window {
                 if !self.card-hovered { root.recent-tooltip-visible = false; }
             }
 
+            if root.directory-enabled: WorkbenchButton {
+                x: 20px; y: 0px; width: 96px; height: 32px;
+                text: root.showing-devices ? "返回历史" : "我的设备";
+                clicked => {
+                    root.directory-open = !root.directory-open;
+                    root.directory-action("source");
+                }
+            }
+            if root.showing-devices: HorizontalLayout {
+                x: 128px; y: 0px; width: parent.width - 148px; height: 32px; spacing: 8px;
+                WorkbenchButton { text: root.directory-account; clicked => { root.directory-action("switch"); } }
+                WorkbenchButton { text: root.directory-group; clicked => { root.directory-action("group"); } }
+                WorkbenchButton { text: root.directory-step; clicked => { root.directory-action("step"); } }
+            }
             recent-heading := Text {
+                visible: !root.directory-enabled;
                 x: 20px; y: 0px; height: 32px;
                 width: min(self.preferred-width, recent-group-filter.x - history-switch.width - self.x - 24px);
                 text: UiStrings.recent-connections; font-size: 15px; font-weight: 600;
                 color: WorkbenchStyle.text; vertical-alignment: center; overflow: elide;
             }
             history-switch := ModeSwitch {
-                x: recent-heading.x + recent-heading.width + 12px;
+                visible: !root.showing-devices;
+                x: root.directory-enabled ? 128px : recent-heading.x + recent-heading.width + 12px;
                 y: (recent-heading.height - self.height) / 2;
                 width: min(max(174px, self.label-width), recent-group-filter.x - 134px);
                 checked: root.recent-incoming;
@@ -2125,7 +2156,7 @@ export component MainWindow inherits Window {
                 toggled(incoming) => { root.select-history-direction(incoming); }
             }
             recent-group-filter := GroupFilter {
-                visible: !root.recent-incoming;
+                visible: !root.showing-devices && !root.recent-incoming;
                 x: parent.width - self.width - 20px; y: 0px;
                 width: 155px; height: 32px;
                 normal-background: UiTheme.surface;
@@ -2134,11 +2165,11 @@ export component MainWindow inherits Window {
                 focus-outline-color: WorkbenchStyle.accent;
                 model: root.recent-groups;
                 rename-label: GalleryStrings.texts[220];
-                rename-requested(name) => { root.open-rename-group(name); }
+                rename-requested(name) => { if !root.showing-devices { root.open-rename-group(name); } }
                 delete-label: GalleryStrings.texts[217];
-                delete-requested(name) => { root.confirm-delete-group(name); }
+                delete-requested(name) => { if !root.showing-devices { root.confirm-delete-group(name); } }
                 current-index <=> root.recent-group-index;
-                selected(index) => { root.recent-group-selected(index); }
+                selected(index) => { if !root.showing-devices { root.recent-group-selected(index); } }
             }
 
             recent-list := FlatSurface {
@@ -2147,13 +2178,13 @@ export component MainWindow inherits Window {
                 width: parent.width - 40px;
                 height: root.recent-card-height + 18px;
                 // A light flat surface groups the cards and their scrollbar.
-                background: root.recent-connections.length > 0 ? WorkbenchStyle.field-surface : transparent;
-                outline-enabled: root.recent-connections.length > 0;
+                background: root.cards.length > 0 ? WorkbenchStyle.field-surface : transparent;
+                outline-enabled: root.cards.length > 0;
                 outline-color: UiSurface.edge;
                 border-radius: UiRadius.surface;
                 clip: true;
 
-                if root.recent-connections.length == 0: WorkbenchCard {
+                if root.cards.length == 0: WorkbenchCard {
                     x: 0px; y: 6px; width: parent.width; height: 124px;
                     Rectangle {
                         x: 20px; y: 38px; width: 48px; height: 48px;
@@ -2162,21 +2193,21 @@ export component MainWindow inherits Window {
                     }
                     Text {
                         x: 84px; y: 36px; width: parent.width - 104px; height: 24px;
-                        text: root.recent-incoming ? GalleryStrings.texts[246]
+                        text: root.showing-devices ? "当前分组暂无设备" : root.recent-incoming ? GalleryStrings.texts[246]
                             : root.recent-group-index != 0 ? GalleryStrings.texts[90]
                             : root.lan-mode ? GalleryStrings.texts[88] : GalleryStrings.texts[89];
                         color: WorkbenchStyle.text; font-size: 14px; font-weight: 600;
                     }
                     Text {
                         x: 84px; y: 68px; width: parent.width - 104px; height: 20px;
-                        text: root.recent-incoming ? GalleryStrings.texts[244]
+                        text: root.showing-devices ? "切换分组或更新模拟数据" : root.recent-incoming ? GalleryStrings.texts[244]
                             : root.recent-group-index != 0 ? GalleryStrings.texts[93]
                             : root.lan-mode ? GalleryStrings.texts[91] : GalleryStrings.texts[92];
                         color: WorkbenchStyle.muted-text; font-size: 12px;
                     }
                 }
                 recent-scroll := ScrollView {
-                    visible: root.recent-connections.length > 0;
+                    visible: root.cards.length > 0;
                     x: 6px; y: 5px;
                     width: parent.width - 12px;
                     height: parent.height - 6px;
@@ -2192,7 +2223,7 @@ export component MainWindow inherits Window {
                     padding-bottom: 10px;
                     spacing: 12px;
                     alignment: start;
-                    for connection[index] in root.recent-connections: connection-card := Rectangle {
+                    for connection[index] in root.cards: connection-card := Rectangle {
                         width: root.recent-preview-width;
                         height: root.recent-card-height + 2px;
                         background: transparent;
@@ -2204,7 +2235,8 @@ export component MainWindow inherits Window {
                         function connect() {
                             if !connection.incoming {
                                 root.copy-feedback = CopyFeedback.idle;
-                                root.recent-connect(connection.remote-id);
+                                if root.showing-devices { root.directory-connect(connection.directory-key, connection.remote-id, false); }
+                                else { root.recent-connect(connection.remote-id); }
                             }
                         }
                         private property <length> content-width: self.width;
@@ -2212,6 +2244,8 @@ export component MainWindow inherits Window {
                         private property <string> device-id: connection.remote-id;
                         private property <int> group-index: root.recent-group-index;
                         private property <bool> incoming-view: root.recent-incoming;
+                        private property <bool> directory: root.showing-devices;
+                        changed directory => { card-menu.close-menu(); }
                         changed scroll-offset => { card-menu.close-menu(); }
                         changed device-id => { card-menu.close-menu(); }
                         changed group-index => { card-menu.close-menu(); }
@@ -2276,7 +2310,7 @@ export component MainWindow inherits Window {
                                     }
                                     presence-label := Text {
                                         x: 17px; width: self.preferred-width; height: parent.height;
-                                        text: connection.lan ? "LAN" : connection-card.available ? UiStrings.online : UiStrings.offline;
+                                        text: connection.unknown ? "未知" : connection.lan ? "LAN" : connection-card.available ? UiStrings.online : UiStrings.offline;
                                         color: connection-card.available ? WorkbenchStyle.success : WorkbenchStyle.muted-text;
                                         font-size: 10px; font-weight: 500; vertical-alignment: center;
                                     }
@@ -2327,11 +2361,12 @@ export component MainWindow inherits Window {
                             changed mouse-x => { if self.over-details { self.update-details(); } }
                             changed mouse-y => { if self.over-details { self.update-details(); } }
                             card-menu := GalleryMenuButton {
+                                visible: !root.showing-devices;
                                 x: parent.width - self.width - connection-card.badge-inset; y: connection-card.badge-inset;
                                 width: 30px; height: connection-card.badge-height;
                                 compact-trigger: true;
                                 compact-menu: true;
-                                enabled: !root.gallery-mode;
+                                enabled: !root.gallery-mode && !root.showing-devices;
                                 text: GalleryStrings.texts[94];
                                 menu-width: connection.incoming ? (root.compact-language ? 116px : 156px) : (root.compact-language ? 142px : 250px);
                                 private property <[GalleryMenuItem]> incoming-actions: [
@@ -2363,12 +2398,16 @@ export component MainWindow inherits Window {
                                      enabled: self.power-disabled-reason == "", disabled-reason: self.power-disabled-reason},
                                 ];
                                 opened => { root.recent-tooltip-visible = false; root.copy-feedback = CopyFeedback.idle; }
-                                submenu-opening => { self.power-disabled-reason = WakeUi.power-disabled-reason(connection.remote-id); }
+                                submenu-opening => {
+                                    if !root.showing-devices { self.power-disabled-reason = WakeUi.power-disabled-reason(connection.remote-id); }
+                                }
                                 submenu-selected(action) => {
+                                    if root.showing-devices { return; }
                                     WakeUi.choose-device-action(connection.remote-id,
                                         action == 0 ? "wake" : action == 1 ? "reboot" : "shutdown");
                                 }
                                 selected(action) => {
+                                    if root.showing-devices { return; }
                                     root.copy-feedback = CopyFeedback.idle;
                                     if action == 0 {
                                         root.alias-remote-id = connection.remote-id;
@@ -2439,24 +2478,25 @@ export component MainWindow inherits Window {
                                     clicked => {
                                         root.copy-feedback = CopyFeedback.idle;
                                         root.recent-tooltip-visible = false;
-                                        root.recent-view-only(connection.remote-id);
+                                        if root.showing-devices { root.directory-connect(connection.directory-key, connection.remote-id, true); }
+                                        else { root.recent-view-only(connection.remote-id); }
                                     }
                                 }
                                 connect-action := RecentActionButton {
                                     x: view-action.width + 4px; y: 0px;
-                                    primary: !connection.connected;
-                                    destructive: connection.connected;
-                                    icon-image: connection.connected ? @image-url("icons/close-white.svg") : @image-url("icons/arrow-right-white.svg");
-                                    tooltip: connection.connected ? GalleryStrings.texts[96] : UiStrings.connect;
+                                    primary: !self.destructive;
+                                    destructive: !root.showing-devices && connection.connected;
+                                    icon-image: self.destructive ? @image-url("icons/close-white.svg") : @image-url("icons/arrow-right-white.svg");
+                                    tooltip: self.destructive ? GalleryStrings.texts[96] : connection.connected ? "打开会话" : UiStrings.connect;
                                     clicked => {
                                         root.copy-feedback = CopyFeedback.idle;
                                         root.recent-tooltip-visible = false;
-                                        if connection.connected {
+                                        if self.destructive {
                                             root.disconnect-remote-id = connection.remote-id;
                                             root.disconnect-device-name = connection.display-name;
                                             root.disconnect-open = true;
                                         }
-                                        else { root.recent-connect(connection.remote-id); }
+                                        else { connection-card.connect(); }
                                     }
                                 }
                             }
@@ -2680,14 +2720,14 @@ export component MainWindow inherits Window {
     // below the modal layer (z >= 39).
     if (root.gallery-mode ? gallery.hovered-device.id != "" : root.recent-tooltip-visible && recent-panel.card-hovered)
         && !root.connection-dialog-open && !root.lan-open: device-tip := DetailPopup {
-        private property <RecentConnection> recent: root.recent-connections[root.recent-tooltip-index];
+        private property <RecentConnection> recent: root.cards[root.recent-tooltip-index];
         private property <bool> incoming: !root.gallery-mode && self.recent.incoming;
         private property <string> device-name: root.gallery-mode ? gallery.hovered-device.name : self.recent.display-name;
         private property <string> host-name: root.gallery-mode ? gallery.hovered-device.host-name : self.recent.host-name;
         private property <string> endpoint: root.gallery-mode ? gallery.hovered-device.endpoint : self.recent.endpoint;
         private property <string> group-names: root.gallery-mode ? gallery.hovered-device.group-names : self.recent.group-names;
         private property <bool> online: root.gallery-mode ? gallery.hovered-device.online : !self.incoming && (self.recent.online || self.recent.lan || self.recent.connected);
-        private property <bool> presence-known: !root.gallery-mode || gallery.hovered-device.presence-known;
+        private property <bool> presence-known: (root.gallery-mode && gallery.hovered-device.presence-known) || (!root.gallery-mode && !self.recent.unknown);
         private property <bool> has-host-name: self.host-name != "" && self.host-name != self.device-name;
         private property <color> status-color: self.online ? WorkbenchStyle.success : WorkbenchStyle.muted;
         private property <length> label-width: max(tooltip-id.label-text-width, tooltip-detail-label.preferred-width);
@@ -3383,7 +3423,7 @@ export component MainWindow inherits Window {
                             clicked => {
                                 let remote-id = root.disconnect-remote-id;
                                 root.dismiss-disconnect();
-                                root.recent-disconnect(remote-id);
+                                if !root.showing-devices { root.recent-disconnect(remote-id); }
                             }
                         }
                     }

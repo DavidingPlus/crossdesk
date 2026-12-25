@@ -1,4 +1,5 @@
 #include "crossdesk_ui.h"
+#include "features/devices/mock_directory.h"
 #include "application/window_presentation.h"
 #include "fa_solid_900.h"
 #include "features/gallery/gallery_window_state.h"
@@ -703,6 +704,185 @@ bool VerifyMainWindowGeometry() {
 
 // Exercise hit targets after the workbench layout change, rather than calling
 // callbacks directly: overlapping surfaces must not swallow these actions.
+bool VerifyMockDirectory() {
+  auto window = crossdesk::ui::MainWindow::create();
+  crossdesk::ui_localization::ApplyMainWindowStrings(window, 0);
+  if (!RegisterFontAwesome(window->window())) return false;
+  window->set_local_id("123 456 789");
+  window->set_signal_connected(true);
+  window->window().set_size(slint::LogicalSize(slint::Size<float>{640, 472}));
+  auto click = [&](float x, float y) {
+    const auto pos = slint::LogicalPosition(slint::Point<float>{x, y});
+    window->window().dispatch_pointer_press_event(pos, slint::PointerEventButton::Left);
+    window->window().dispatch_pointer_release_event(pos, slint::PointerEventButton::Left);
+  };
+  auto capture = [&](const char* path) {
+    if (!std::getenv("CROSSDESK_DIRECTORY_SNAPSHOTS")) return true;
+    window->window().dispatch_pointer_move_event(slint::LogicalPosition(slint::Point<float>{5, 5}));
+    window->show();
+    return WriteWindowSnapshot(window->window(), path);
+  };
+  if (window->get_directory_enabled() || !capture("disabled.ppm")) return false;
+  crossdesk::BindMockDirectory(window.operator->());
+  int calls = 0, views = 0;
+  bool wrong_id = false;
+  window->on_connect_requested([&](slint::SharedString id) {
+    std::cout << "connect_requested " << id << std::endl;
+    wrong_id |= id != "012345678";
+    ++calls;
+  });
+  window->on_recent_view_only([&](slint::SharedString id) {
+    wrong_id |= id != "012345678";
+    ++views;
+  });
+  if (!capture("entry.ppm")) return false;
+  click(62, 270);
+
+  auto rows = [&] { return window->get_directory_rows(); };
+  if (!window->get_directory_open() || rows()->row_count() != 3 ||
+      !capture("account-a.ppm")) return false;
+  const auto a = rows()->row_data(0).value();
+  if (!a.online || !rows()->row_data(2)->unknown) return false;
+  click(100, 344);
+  click(190, 405);
+  click(153, 405);
+  if (wrong_id || calls != 2 || views != 1) return false;
+  std::cout << "PASS empty history, card, primary and view-only" << std::endl;
+  click(424, 270);
+  if (rows()->row_data(0)->online) return false;
+  click(424, 270);
+  if (rows()->row_count() != 4) return false;
+  click(303, 270);
+  if (rows()->row_count() != 2) return false;
+  click(303, 270);
+  if (rows()->row_count() != 2 || !capture("home.ppm")) return false;
+  const auto removed = rows()->row_data(1).value();
+  click(424, 270);
+  if (rows()->row_count() != 1 || rows()->row_data(0)->remote_id == removed.remote_id) return false;
+  window->invoke_directory_connect(removed.directory_key, removed.remote_id, false);
+  std::cout << "PASS update, add, office/home filter and delete" << std::endl;
+  click(208, 270);
+  click(208, 270);
+  if (rows()->row_count() != 3) return false;
+  for (const auto point : {slint::Point<float>{100, 344}, {190, 405}, {153, 405}}) {
+    const auto pos = slint::LogicalPosition(point);
+    const auto old = rows()->row_data(0).value();
+    window->window().dispatch_pointer_press_event(pos, slint::PointerEventButton::Left);
+    window->invoke_directory_action("switch");
+    window->window().dispatch_pointer_release_event(pos, slint::PointerEventButton::Left);
+    window->invoke_directory_connect(old.directory_key, old.remote_id, false);
+    if (calls != 2 || views != 1) return false;
+  }
+  std::cout << "PASS press-switch-release on card and both buttons" << std::endl;
+  if (rows()->row_count() != 1 || !capture("account-b.ppm")) return false;
+  const auto b = rows()->row_data(0).value();
+  if (a.remote_id != b.remote_id || a.directory_key == b.directory_key ||
+      a.display_name == b.display_name) return false;
+  window->invoke_directory_connect(a.directory_key, a.remote_id, false);
+  window->invoke_directory_connect(a.directory_key, a.remote_id, true);
+  window->invoke_directory_connect(b.directory_key, "999999999", false);
+  if (calls != 2 || views != 1) return false;
+  click(100, 344);
+  if (wrong_id || calls != 3) return false;
+  click(303, 270);
+  click(303, 270);
+  if (rows()->row_count() || !capture("empty.ppm")) return false;
+  click(62, 270);
+  window->invoke_directory_connect(b.directory_key, b.remote_id, false);
+  if (window->get_directory_open() || calls != 3 || views != 1 ||
+      (window->get_recent_connections() && window->get_recent_connections()->row_count())) return false;
+  std::cout << "PASS stale keys, same ID, wrong ID, empty group and return" << std::endl;
+  auto history = a;
+  history.directory_key = 0;
+  history.connected = true;
+  history.display_name = "History";
+  window->set_recent_connections(
+      std::make_shared<slint::VectorModel<crossdesk::ui::RecentConnection>>(std::vector{history}));
+  int recent = 0, disconnects = 0;
+  window->on_recent_connect([&](slint::SharedString) { ++recent; });
+  window->on_recent_disconnect([&](slint::SharedString) { ++disconnects; });
+  auto source = [&] {
+    window->set_directory_open(!window->get_directory_open());
+    window->invoke_directory_action("source");
+    slint::platform::update_timers_and_animations();
+  };
+  crossdesk::BindMockDirectory(window.operator->());
+  click(190, 405);
+  if (!window->get_disconnect_open()) return false;
+  source();
+  if (window->get_disconnect_open() || rows()->row_data(0)->directory_key == a.directory_key) return false;
+  window->invoke_directory_connect(a.directory_key, a.remote_id, false);
+  auto active = rows()->row_data(0).value();
+  active.connected = true;
+  const auto valid_key = active.directory_key;
+  active.directory_key = 0;
+  rows()->set_row_data(0, active);
+  click(190, 405);
+  if (window->get_disconnect_open() || calls != 3 || disconnects) return false;
+  active.directory_key = valid_key;
+  rows()->set_row_data(0, active);
+  click(190, 405);
+  if (window->get_disconnect_open() || calls != 4 || disconnects || wrong_id) return false;
+  std::cout << "PASS rebind, history disconnect dismissed, connected account rejects key 0 and opens with valid key" << std::endl;
+  for (const auto point : {slint::Point<float>{100, 344}, {190, 405}, {153, 405}}) {
+    const auto pos = slint::LogicalPosition(point);
+    for (const char* change : {"source", "source", "group", "step"}) {
+      const auto old = rows()->row_data(0);
+      window->window().dispatch_pointer_press_event(pos, slint::PointerEventButton::Left);
+      if (std::string_view(change) == "source") source();
+      else window->invoke_directory_action(change);
+      window->window().dispatch_pointer_release_event(pos, slint::PointerEventButton::Left);
+      if (old) window->invoke_directory_connect(old->directory_key, old->remote_id, true);
+      if (calls != 4 || views != 1 || recent || disconnects || window->get_disconnect_open()) {
+        std::cerr << "Stale press " << point.x << " change=" << change << std::endl;
+        return false;
+      }
+    }
+    window->invoke_directory_action("switch");
+  }
+  std::cout << "PASS both source directions, group and refresh during press" << std::endl;
+  source();
+  auto press_key = [&](const slint::SharedString& key) {
+    window->window().dispatch_key_press_event(key);
+    window->window().dispatch_key_release_event(key);
+  };
+  click(190, 315);
+  press_key(" ");
+  if (!window->get_alias_open()) {
+    std::cerr << "History menu did not open alias editor" << std::endl;
+    return false;
+  }
+  window->set_alias_open(false);
+  click(190, 315);
+  source();
+  click(100, 344);
+  if (calls != 5 || recent || window->get_alias_open()) return false;
+  source();
+  window->set_alias_open(true);
+  window->set_delete_open(true);
+  window->set_rename_group_open(true);
+  window->set_device_group_open(true);
+  window->set_connection_password("draft");
+  window->set_connection_dialog_open(true);
+  source();
+  if (window->get_alias_open() || window->get_delete_open() || window->get_rename_group_open() ||
+      window->get_device_group_open() || !window->get_connection_dialog_open() ||
+      window->get_connection_password() != "draft" ||
+      window->get_recent_connections()->row_data(0)->display_name != "History") return false;
+  std::cout << "PASS history menu transition, modal cleanup, native auth draft and history retained" << std::endl;
+  window->set_connection_dialog_open(false);
+  source();
+  click(190, 405);
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  slint::platform::update_timers_and_animations();
+  press_key(slint::platform::key_codes::Tab);
+  press_key(" ");
+  if (disconnects != 1 || window->get_disconnect_open()) return false;
+  std::cout << "PASS explicit history confirmation still disconnects" << std::endl;
+  window->hide();
+  return true;
+}
+
 bool VerifyWorkbenchActions() {
   auto window = crossdesk::ui::MainWindow::create();
   const float width = window->get_minimum_window_width();
@@ -862,6 +1042,7 @@ bool VerifyRemoteIdEditing() {
 } // namespace
 
 int main() {
+  if (!VerifyMockDirectory()) return 14;
   if (!VerifyRemoteIdEditing()) {
     std::cerr << "Remote ID editor must preserve Ctrl+A selection after formatting\n";
     return 12;
